@@ -60,3 +60,9 @@ formatting, JSON output, and the exit codes for a missing path and a file-instea
 ## Licence
 
 MIT with Commons Clause. Copyright (c) 2026 Siddhant Neekhra. See [LICENSE.md](LICENSE.md).
+
+## What changed in 1.1
+
+**`--dupes`** finds files with identical content: groups by size first, hashes only the
+collisions with SHA-256, and reports each group with the space recoverable. Works with `--json`.
+Read-only, as always — it shows you the duplicates, it does not delete them.

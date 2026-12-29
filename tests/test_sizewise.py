@@ -90,5 +90,73 @@ class TestCli(Base):
             self.assertEqual(sizewise.main([str(self.tmp)]), 0)
         self.assertIn("100 B", buf.getvalue())
 
+class TestDuplicates(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="sizewise-dupes-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, rel, data):
+        p = self.tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return p
+
+    def test_identical_files_grouped(self):
+        self.write("a.txt", b"same content here")
+        self.write("sub/b.txt", b"same content here")
+        groups = sizewise.find_duplicates(self.tmp)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]["paths"]), 2)
+        self.assertEqual(groups[0]["wasted"], len(b"same content here"))
+
+    def test_three_copies_waste_two(self):
+        for name in ("x.bin", "y.bin", "z.bin"):
+            self.write(name, b"0123456789")
+        groups = sizewise.find_duplicates(self.tmp)
+        self.assertEqual(groups[0]["wasted"], 20)
+
+    def test_same_size_different_content_not_grouped(self):
+        self.write("one.txt", b"aaaaaaaa")
+        self.write("two.txt", b"bbbbbbbb")
+        self.assertEqual(sizewise.find_duplicates(self.tmp), [])
+
+    def test_unique_files_ignored(self):
+        self.write("only.txt", b"unique")
+        self.assertEqual(sizewise.find_duplicates(self.tmp), [])
+
+    def test_empty_files_skipped_by_default(self):
+        self.write("e1.txt", b"")
+        self.write("e2.txt", b"")
+        self.assertEqual(sizewise.find_duplicates(self.tmp), [])
+
+    def test_biggest_waste_first(self):
+        self.write("a1", b"1" * 100)
+        self.write("a2", b"1" * 100)
+        self.write("b1", b"2" * 10)
+        self.write("b2", b"2" * 10)
+        groups = sizewise.find_duplicates(self.tmp)
+        self.assertGreaterEqual(groups[0]["wasted"], groups[1]["wasted"])
+
+    def test_cli_dupes_flag_runs(self):
+        self.write("a.txt", b"dup")
+        self.write("b.txt", b"dup")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = sizewise.main([str(self.tmp), "--dupes"])
+        self.assertEqual(code, 0)
+        self.assertIn("Duplicate", buf.getvalue())
+
+    def test_cli_dupes_json(self):
+        self.write("a.txt", b"dup")
+        self.write("b.txt", b"dup")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            sizewise.main([str(self.tmp), "--dupes", "--json"])
+        data = json.loads(buf.getvalue())
+        self.assertEqual(len(data["duplicates"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

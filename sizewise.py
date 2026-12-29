@@ -17,6 +17,7 @@ Stdlib only.
 
 import argparse
 import json
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -86,6 +87,64 @@ def scan(root):
     }
 
 
+def find_duplicates(root, min_size=1):
+    """
+    Files with identical content, grouped. Hashes only files that share a size
+    with at least one other file, so a normal folder is walked once and read
+    almost not at all.
+    Returns a list of {"size", "paths", "wasted"}, biggest waste first.
+    """
+    root = Path(root)
+    by_size = {}
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size < min_size:
+                continue
+            by_size.setdefault(size, []).append(path)
+
+    groups = []
+    for size, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        by_hash = {}
+        for path in paths:
+            digest = hashlib.sha256()
+            try:
+                with open(path, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        digest.update(chunk)
+            except OSError:
+                continue
+            by_hash.setdefault(digest.hexdigest(), []).append(path)
+        for same in by_hash.values():
+            if len(same) > 1:
+                groups.append({
+                    "size": size,
+                    "paths": sorted(str(x) for x in same),
+                    "wasted": size * (len(same) - 1),
+                })
+    groups.sort(key=lambda g: g["wasted"], reverse=True)
+    return groups
+
+
+def report_duplicates(groups):
+    if not groups:
+        print("\n  No duplicate files found.\n")
+        return
+    wasted = sum(g["wasted"] for g in groups)
+    print(f"\n  Duplicate files  ({len(groups)} group(s), {human(wasted)} recoverable)\n")
+    for group in groups:
+        print(f"  {human(group['size']):>9}  x{len(group['paths'])}  saves {human(group['wasted'])}")
+        for path in group["paths"]:
+            print(f"              {path}")
+        print()
+
+
 def report(result, top=10, files_only=False):
     print(f"\n  {APP} {VERSION} - {result['root']}\n")
     print(f"  {human(result['total'])} in {result['files']:,} file(s), "
@@ -114,6 +173,7 @@ def main(argv=None):
     p.add_argument("--top", type=int, default=10, help="how many entries to show (default 10)")
     p.add_argument("--files", action="store_true", help="skip the folder rollup")
     p.add_argument("--json", action="store_true", help="print JSON instead of a report")
+    p.add_argument("--dupes", action="store_true", help="find files with identical content")
     p.add_argument("--version", action="version", version=f"{APP} {VERSION}")
     args = p.parse_args(argv)
 
@@ -124,6 +184,14 @@ def main(argv=None):
     if not root.is_dir():
         print(f"{APP}: not a folder: {root}", file=sys.stderr)
         return 2
+
+    if args.dupes:
+        groups = find_duplicates(root)
+        if args.json:
+            print(json.dumps({"root": str(root), "duplicates": groups}, indent=2))
+        else:
+            report_duplicates(groups)
+        return 0
 
     result = scan(root)
     if args.json:
